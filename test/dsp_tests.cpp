@@ -14,6 +14,7 @@
 #include "dsp/PapaSrapaCore.hpp"
 #include "dsp/LunarVCOCore.hpp"
 #include "dsp/DroneVoice.hpp"
+#include "dsp/Drift.hpp"
 
 using namespace rack;
 
@@ -1077,6 +1078,238 @@ static void testDroneLights() {
     }
 }
 
+// Oscillator drift (Drift.hpp). DriftBank<64> run for `seconds` at `fs`,
+// sampled every 0.5 s once past a 120 s warm-up (the filters start at 0;
+// their time constant is ~11 s per stage). Returns [source][sample].
+typedef ambient::DriftBank<64> TestDriftBank;
+static std::vector<std::vector<float>> runDrift(float fs, float seconds, uint32_t seed, float amount = 1.f) {
+    TestDriftBank bank;
+    bank.seed(seed);
+    std::vector<std::vector<float>> out(64);
+    const int total = (int)(fs * seconds);
+    const int warmup = (int)(fs * 120.f);
+    const int every = (int)(fs * 0.5f);
+    for (int n = 0; n < total; n++) {
+        bank.process(1.f / fs, amount);
+        if (n >= warmup && (n - warmup) % every == 0) {
+            for (int i = 0; i < 64; i++) {
+                out[i].push_back(bank.octaves[i]);
+            }
+        }
+    }
+    return out;
+}
+
+static double driftRms(const std::vector<std::vector<float>>& x) {
+    double sum = 0.0;
+    size_t count = 0;
+    for (const auto& v : x) {
+        for (float y : v) {
+            sum += (double)y * y;
+            count++;
+        }
+    }
+    return std::sqrt(sum / count);
+}
+
+// Mean over sources of the normalized autocorrelation at `lag` samples.
+static double driftAutocorr(const std::vector<std::vector<float>>& x, int lag) {
+    double total = 0.0;
+    for (const auto& v : x) {
+        double num = 0.0, den = 0.0;
+        for (size_t k = 0; k < v.size(); k++) {
+            den += (double)v[k] * v[k];
+            if (k + lag < v.size()) {
+                num += (double)v[k] * v[k + lag];
+            }
+        }
+        total += num / den;
+    }
+    return total / x.size();
+}
+
+static void testDrift() {
+    const float full = TestDriftBank::FULL_SCALE_OCTAVES;
+
+    // RMS at 100 %: the scale Surge XT uses (0.408 semitone).
+    auto x48 = runDrift(48000.f, 1200.f, 12345u);
+    double rms = driftRms(x48);
+    check(std::fabs(rms / full - 1.0) < 0.1, "Drift: RMS at 100 % matches FULL_SCALE_OCTAVES", "rms %.2f cents, target %.2f", rms * 1200.0, full * 1200.0);
+
+    // Mean ~0: mean-reverting, the tuning doesn't wander off for good.
+    double mean = 0.0;
+    size_t count = 0;
+    bool finite = true;
+    for (const auto& v : x48) {
+        for (float y : v) {
+            mean += y;
+            count++;
+            finite = finite && std::isfinite(y);
+        }
+    }
+    mean /= count;
+    check(std::fabs(mean) < 0.1 * full, "Drift: mean ~ 0", "mean %.3f cents", mean * 1200.0);
+    check(finite, "Drift: no NaN/Inf");
+
+    // Same speed whatever the sample rate (unlike Surge's per-block
+    // coefficient): autocorrelation at 10 s vs the two-pole theory,
+    // (1 + w t) exp(-w t), w = 2 pi CUTOFF_HZ.
+    double w = 2.0 * M_PI * TestDriftBank::CUTOFF_HZ * 10.0;
+    double theory = (1.0 + w) * std::exp(-w);
+    double r48 = driftAutocorr(x48, 20);
+    for (float fs : {44100.f, 96000.f}) {
+        auto x = runDrift(fs, 1200.f, 777u);
+        double r = driftAutocorr(x, 20);
+        check(std::fabs(r - r48) < 0.05 && std::fabs(r - theory) < 0.05,
+              fs == 44100.f ? "Drift: same speed at 44.1 kHz as at 48 kHz" : "Drift: same speed at 96 kHz as at 48 kHz",
+              "autocorr(10 s) %.3f vs %.3f", r, r48);
+    }
+    check(std::fabs(r48 - theory) < 0.05, "Drift: autocorrelation at 10 s matches the two-pole theory", "%.3f vs %.3f", r48, theory);
+
+    // Sources independent of each other: mean correlation of adjacent pairs.
+    double corrSum = 0.0;
+    for (int i = 0; i < 64; i += 2) {
+        double ab = 0.0, aa = 0.0, bb = 0.0;
+        for (size_t k = 0; k < x48[i].size(); k++) {
+            ab += (double)x48[i][k] * x48[i + 1][k];
+            aa += (double)x48[i][k] * x48[i][k];
+            bb += (double)x48[i + 1][k] * x48[i + 1][k];
+        }
+        corrSum += ab / std::sqrt(aa * bb);
+    }
+    check(std::fabs(corrSum / 32.0) < 0.05, "Drift: sources uncorrelated", "mean pair correlation %.3f", corrSum / 32.0);
+
+    // Primed: already at full spread on the very first control step, not
+    // starting perfectly in tune (64 sources, ~+-25 % sampling spread).
+    {
+        TestDriftBank bank;
+        bank.seed(31337u);
+        for (int n = 0; n < TestDriftBank::DIVISION; n++) {
+            bank.process(1.f / 48000.f, 1.f);
+        }
+        // The glide starts the amount from 0: undo it to see the raw spread.
+        double sum = 0.0;
+        for (int i = 0; i < 64; i++) {
+            double raw = bank.octaves[i] / bank.amountSmoothed;
+            sum += raw * raw;
+        }
+        double firstRms = std::sqrt(sum / 64.0);
+        check(std::fabs(firstRms / full - 1.0) < 0.3, "Drift: starts at full spread (primed)", "first-step RMS %.2f cents, target %.2f", firstRms * 1200.0, full * 1200.0);
+    }
+
+    // Two seeds (two module instances) don't drift in step.
+    {
+        TestDriftBank a, b;
+        a.seed(1u);
+        b.seed(2u);
+        bool differ = false;
+        for (int n = 0; n < 48000; n++) {
+            a.process(1.f / 48000.f, 1.f);
+            b.process(1.f / 48000.f, 1.f);
+        }
+        differ = a.octaves[0] != b.octaves[0];
+        check(differ, "Drift: different seeds, different drift");
+    }
+
+    // Off: exactly 0, so the oscillators are bit-identical to no drift.
+    {
+        TestDriftBank bank;
+        bank.seed(42u);
+        bool allZero = true;
+        for (int n = 0; n < 48000 * 5; n++) {
+            bank.process(1.f / 48000.f, 0.f);
+            for (int i = 0; i < 64; i++) {
+                allZero = allZero && bank.octaves[i] == 0.f;
+            }
+        }
+        // And back to exactly 0 after being on.
+        for (int n = 0; n < 48000 * 5; n++) {
+            bank.process(1.f / 48000.f, 1.f);
+        }
+        // The 1 s glide settles to exactly 0 within ln(1e5) ~ 12 s.
+        for (int n = 0; n < 48000 * 20; n++) {
+            bank.process(1.f / 48000.f, 0.f);
+        }
+        for (int i = 0; i < 64; i++) {
+            allZero = allZero && bank.octaves[i] == 0.f;
+        }
+        check(allZero && !bank.isRunning(), "Drift: amount 0 gives exactly 0 and isRunning() false");
+    }
+
+    // Moving the slider glides: 100 % -> 30 % at once, largest step of the
+    // offset between two control steps stays tiny (vs up to ~0.1 octave of jump
+    // without the glide).
+    {
+        TestDriftBank bank;
+        bank.seed(9u);
+        for (int n = 0; n < 48000 * 200; n++) {
+            bank.process(1.f / 48000.f, 1.f);
+        }
+        float prev[64];
+        std::copy(bank.octaves, bank.octaves + 64, prev);
+        float maxStep = 0.f;
+        for (int n = 0; n < 48000; n++) {
+            bank.process(1.f / 48000.f, 0.3f);
+            for (int i = 0; i < 64; i++) {
+                maxStep = std::max(maxStep, std::fabs(bank.octaves[i] - prev[i]));
+                prev[i] = bank.octaves[i];
+            }
+        }
+        // A pitch step is never a click (the phase stays continuous); with
+        // the 1 s glide each step stays far below a cent.
+        check(maxStep * 1200.f < 0.05f, "Drift: amount change glides (no jump)", "max step %.4f cents", maxStep * 1200.f);
+    }
+
+    // Same scale as Surge XT's DriftLFO (copied here: uniform noise, one-pole
+    // 1e-5 per 8-sample block, times 1/sqrt(1e-5), in semitones).
+    {
+        const float filter = 0.00001f;
+        const float m = 316.227766017f;
+        double sum = 0.0;
+        size_t n = 0;
+        for (int voice = 0; voice < 64; voice++) {
+            uint32_t rng = 1234567u + 7919u * voice;
+            float lastval = 0.f;
+            for (int block = 0; block < 6000 * 1200; block++) {
+                rng ^= rng << 13;
+                rng ^= rng >> 17;
+                rng ^= rng << 5;
+                float rand11 = (float)(int32_t)rng / 2147483648.f;
+                lastval = lastval * (1.f - filter) + rand11 * filter;
+                if (block >= 6000 * 120 && block % 3000 == 0) {
+                    double octaves = lastval * m / 12.0;
+                    sum += octaves * octaves;
+                    n++;
+                }
+            }
+        }
+        double surgeRms = std::sqrt(sum / n);
+        check(std::fabs(rms / surgeRms - 1.0) < 0.1, "Drift: same RMS as Surge XT's DriftLFO at 100 %", "ours %.2f cents, Surge %.2f", rms * 1200.0, surgeRms * 1200.0);
+    }
+
+    // DroneVoice: oscillator i's drift offset acts exactly like moving its
+    // pitch by the same amount (FM off, so oscillators don't interact).
+    {
+        const float fs = 48000.f;
+        DroneVoice a, b;
+        float pitch[DroneVoice::NUM_OSC] = {-1.f, -0.5f, 0.f, 0.25f, 0.6f};
+        float offset[DroneVoice::NUM_OSC] = {0.01f, -0.02f, 0.f, 0.005f, -0.01f};
+        float moved[DroneVoice::NUM_OSC];
+        for (int i = 0; i < DroneVoice::NUM_OSC; i++) {
+            moved[i] = pitch[i] + offset[i];
+        }
+        bool active[DroneVoice::NUM_OSC] = {true, true, true, true, true};
+        bool mod[DroneVoice::NUM_OSC] = {};
+        float maxDiff = 0.f;
+        for (int n = 0; n < 48000; n++) {
+            float ya = a.process(1.f / fs, fs, pitch, active, mod, 0.f, 0.2f, offset);
+            float yb = b.process(1.f / fs, fs, moved, active, mod, 0.f, 0.2f);
+            maxDiff = std::max(maxDiff, std::fabs(ya - yb));
+        }
+        check(maxDiff < 1e-3f, "Drift: DroneVoice drift offset = pitch offset", "max diff %.6f", maxDiff);
+    }
+}
+
 int main() {
     testFilterStability();
     testFilterSelfOscillation();
@@ -1092,6 +1325,7 @@ int main() {
     testVcoSubLock();
     testDroneTone();
     testDroneLights();
+    testDrift();
     std::printf("%s: %d failure(s)\n", failures ? "FAILED" : "OK", failures);
     return failures;
 }

@@ -1,7 +1,9 @@
 #include "plugin.hpp"
 #include "dsp/PapaSrapaCore.hpp"
 #include "dsp/AREnvelope.hpp"
+#include "dsp/Drift.hpp"
 #include "PanelTheme.hpp"
+#include "DriftMenu.hpp"
 
 // A plain octave-linear (dB-per-mm) knob spends as much rotation on the last
 // octave (top half of the range in Hz) as on the first — fine for a wide
@@ -61,6 +63,7 @@ struct LunarPapaSrapa : Module {
         ATTACK_PARAM,
         RELEASE_PARAM,
         HOLD_PARAM,
+        DRIFT_PARAM,        // hidden: right-click menu slider (DriftMenu.hpp)
         NUM_PARAMS
     };
     enum InputIds {
@@ -115,6 +118,8 @@ struct LunarPapaSrapa : Module {
     // poly voice too, so voices stay uncorrelated — decoupled from
     // shNoiseState above since the two are gated separately.
     uint32_t noiseState[PORT_MAX_CHANNELS];
+    // Drift of the audio oscillator (not of the LFO), one source per channel.
+    ambient::DriftBank<PORT_MAX_CHANNELS> drift;
 
     // RATE_PARAM's pow(pos, RATE_CURVE_EXP) taper, cached while the knob
     // doesn't move (no CV on this knob) instead of a powf every sample.
@@ -158,6 +163,20 @@ struct LunarPapaSrapa : Module {
         configOutput(VCO_OUT, "VCO (enveloped)");
         configOutput(ENV_OUTPUT, "Envelope");
         configInput(ENV_INPUT, "Envelope CV input (normalled to internal envelope; connect to override)");
+        configDriftParam(this, DRIFT_PARAM);
+        drift.seed(random::u32());
+        applyDriftDefaults(this, "LunarPapaSrapa", DRIFT_PARAM);
+    }
+
+    // Initialize: same state as a new module.
+    void onReset(const ResetEvent& e) override {
+        Module::onReset(e);
+        applyDriftDefaults(this, "LunarPapaSrapa", DRIFT_PARAM);
+    }
+
+    void paramsFromJson(json_t* rootJ) override {
+        resetDriftBeforeParamsLoad(this, DRIFT_PARAM, rootJ);
+        Module::paramsFromJson(rootJ);
     }
 
     void process(const ProcessArgs& args) override {
@@ -293,9 +312,16 @@ struct LunarPapaSrapa : Module {
             maxEnvValue = std::max(maxEnvValue, envAmounts[c]);
         }
 
+        // Drift runs whether or not the envelope is open.
+        drift.process(args.sampleTime, params[DRIFT_PARAM].getValue(), channels);
+        bool driftRunning = drift.isRunning();
+
         // Pass 2: VCO engine, 4 channels (1 SIMD group) at a time.
         for (int base = 0; base < channels; base += 4) {
             simd::float_4 pitchOctaves4 = params[PITCH_PARAM].getValue() + inputs[PITCH_CV_INPUT].getPolyVoltageSimd<simd::float_4>(base);
+            if (driftRunning) {
+                pitchOctaves4 += simd::float_4::load(&drift.octaves[base]);
+            }
             simd::float_4 envValue4 = simd::float_4::load(&envValues[base]);
             simd::float_4 envAmount4 = simd::float_4::load(&envAmounts[base]);
             simd::float_4 modSquare4 = simd::float_4::load(&modSquareValues[base]);
@@ -387,7 +413,10 @@ struct LunarPapaSrapaWidget : ModuleWidget {
     }
 
     void appendContextMenu(Menu* menu) override {
+        LunarPapaSrapa* module = dynamic_cast<LunarPapaSrapa*>(this->module);
+        assert(module);
         appendAmbientThemeMenu(menu);
+        appendDriftOnlySettingsMenu(menu, module, "LunarPapaSrapa", LunarPapaSrapa::DRIFT_PARAM);
     }
 };
 

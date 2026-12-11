@@ -107,7 +107,7 @@ Right-click any AmbientModules module to open its context menu. One entry is ide
 
 ![Theme submenu](docs/images/Menu_Themes.png)
 
-Some modules add extra entries of their own — those are documented under the module in question ([Lunar50Drone](#lunar50drone-context-menu), [LunarLFO](#lunarlfo-context-menu), [LunarSequencer](#lunarsequencer-context-menu), [LunarMixer](#lunarmixer-context-menu), [LunarPads](#lunarpads-context-menu), [LunarFilter](#lunarfilter-context-menu)). LunarVCO, LunarPapaSrapa, LunarJoystick, LunarDetector, and Blank have no module-specific entries.
+Some modules add extra entries of their own — those are documented under the module in question ([Lunar50Drone](#lunar50drone-context-menu), [LunarLFO](#lunarlfo-context-menu), [LunarSequencer](#lunarsequencer-context-menu), [LunarMixer](#lunarmixer-context-menu), [LunarPads](#lunarpads-context-menu), [LunarFilter](#lunarfilter-context-menu)). LunarVCO and LunarPapaSrapa add [Oscillator drift](#oscillator-drift) and the two settings actions ([LunarVCO](#lunarvco-context-menu), [LunarPapaSrapa](#lunarpapasrapa-context-menu)). LunarJoystick, LunarDetector, and Blank have no module-specific entries.
 
 ## Shared conventions
 
@@ -133,6 +133,13 @@ A few behaviors repeat across several modules and are only explained here:
   - Lunar50Drone, LunarVCO, and LunarPapaSrapa each have an **Envelope CV** input.
   - When it's patched, it completely replaces that module's internal envelope, its Gate input, and its Hold switch.
   - Handy for driving several of these modules from one shared envelope, so their amplitudes stay locked together.
+- <a id="oscillator-drift"></a>**Oscillator drift**
+  - Also shared by those same three modules, in their right-click menu: an **Oscillator drift** slider, 0 to 100 %.
+  - Each oscillator, on each polyphonic channel, slowly wanders around its tuning on its own, like an analog oscillator. Several oscillators tuned together then beat slowly against each other.
+  - The wander is random but smooth: each swing takes tens of seconds, always coming back around the tuning. At 100 % it averages about 40 cents (RMS), the same scale as Surge XT's oscillator drift; at 10 % about 4 cents.
+  - The drift is already at its full spread when a patch loads; changing the slider glides over a few seconds. The speed is the same at any sample rate. The drift keeps running while the envelope is closed, so each new note starts wherever the oscillators have wandered to.
+  - The slider is saved in the patch and can be undone. Double-click it to go back to 0 %. It isn't touched by Randomize.
+  - At 0 % (the default, and what patches saved before this option existed open with) nothing is computed and the sound is exactly as before.
 - **Hold**
   - Also shared by those same three modules: a **Hold** switch that, when engaged, forces the envelope open permanently (an "always on" drone).
   - Same effect as holding the Gate input high.
@@ -233,10 +240,14 @@ Five simple sawtooth oscillators sharing one output and one envelope — the Cla
 - **Tone**
   - *Hardware*: the darker tone of the real Classic Solar 50 voice. It was measured on Elta Music's demo, with one oscillator alone and the filter fully open, at 41, 100 and 634 Hz. The roll-off is fixed in Hz, whatever the pitch: about −9 dB at 4 kHz and −16 dB at 8 kHz against a plain sawtooth. This is the default for a new module.
   - *Bright (2.5.1 and earlier)*: the plain sawtooth. Patches saved before 2.5.2 open in this mode, so they sound exactly as before.
-- **Apply these settings to all Lunar50Drone in the patch**: copies this module's FM topology, oscillator mix and tone to every other Lunar50Drone in the patch, as one undo step.
-- **Use these settings for new Lunar50Drone**: every Lunar50Drone you add from then on starts with this module's FM topology, oscillator mix and tone. The default is kept in `AmbientModules.json`; each module still saves its own settings in the patch, so a patch sounds the same on any machine, and patches saved before these options existed still open in the legacy modes.
+- **Oscillator drift**
+  - The drift slider (see [Oscillator drift](#oscillator-drift)).
+- **Drift oscillators**
+  - One checkbox per oscillator (all checked by default): an unchecked oscillator eases back to its exact tuning and stays there, e.g. to keep the root steady while the others drift around it.
+- **Apply these settings to all Lunar50Drone in the patch**: copies this module's FM topology, oscillator mix, tone, oscillator drift and drift oscillators to every other Lunar50Drone in the patch, as one undo step.
+- **Use these settings for new Lunar50Drone**: every Lunar50Drone you add from then on starts with this module's FM topology, oscillator mix, tone, oscillator drift and drift oscillators. The default is kept in `AmbientModules.json`; each module still saves its own settings in the patch, so a patch sounds the same on any machine, and patches saved before these options existed still open in the legacy modes.
 
-![Lunar50Drone FM topology submenu](docs/images/Lunar50Drone_Menu_FMTypologies.png) ![Lunar50Drone Oscillator mix submenu](docs/images/Lunar50Drone_Menu_Mix.png) ![Lunar50Drone Tone submenu](docs/images/Lunar50Drone_Menu_Tone.png) ![Lunar50Drone Oscillator LEDs submenu](docs/images/Lunar50Drone_Menu_LedsMode.png)
+![Lunar50Drone FM topology submenu](docs/images/Lunar50Drone_Menu_FMTypologies.png) ![Lunar50Drone Oscillator mix submenu](docs/images/Lunar50Drone_Menu_Mix.png) ![Lunar50Drone Tone submenu](docs/images/Lunar50Drone_Menu_Tone.png) ![Lunar50Drone Oscillator LEDs submenu](docs/images/Lunar50Drone_Menu_LedsMode.png) ![Lunar50Drone Drift oscillators submenu](docs/images/Lunar50Drone_Menu_Drift.png)
 
 🎹 **Factory presets** (Preset ▸ Factory presets)
 - The SOLAR 42F's spirit stays microtonal and approximate: its oscillators are tuned by ear, not to a scale. These presets are only a starting point, for those who want chords from Western harmony.
@@ -244,7 +255,7 @@ Five simple sawtooth oscillators sharing one output and one envelope — the Cla
 - Each chord comes in two voicings:
   - *Full (5 oscillators)*: a bass an octave below, under the chord from the root. Triads add the upper octave; ninths drop the upper root (bass, then 3rd, 5th, 7th, 9th). C major = C2 C3 E3 G3 C4.
   - *Close (chord notes only)*: the chord in close position from the root, with only as many oscillators on as it has notes.
-- A preset only sets each oscillator's frequency, active state and modulation. The envelope, Volt, Hold, the CV attenuverter and the context-menu options stay as they are.
+- A preset only sets each oscillator's frequency, active state and modulation. The envelope, Volt, Hold, the CV attenuverter and the context-menu options (Oscillator drift included) stay as they are.
 - Modulation is lit on all 5 oscillators, so a V/oct keyboard on **Frequency CV** transposes the whole chord from its preset root (0V = no transposition). An oscillator left off sits on the root, so turning it on adds an in-tune note.
 
 > [!TIP]
@@ -327,6 +338,17 @@ An AS3340-style voltage-controlled oscillator — the SOLAR 42F's "VCO A / VCO B
 > - Enable Self-generation with a slow Attack/Release and Hold engaged to use the envelope itself as a free amplitude LFO with nothing patched into Gate.
 > - Two LunarVCOs, A and B: patch B's OSC Out into A's Sync input for a classic hard-sync timbre — detune A against B and sweep A's Tune/FM for the sync "sweep" sound.
 
+<a id="lunarvco-context-menu"></a>
+🖱️ **Context menu**
+
+![LunarVCO context menu](docs/images/LunarVCO_Menu.png)
+
+- **Theme** (see [Right-click menu](#right-click-menu)).
+- **Oscillator drift**
+  - The drift slider (see [Oscillator drift](#oscillator-drift)). The sub-oscillator follows the main one.
+- **Apply these settings to all LunarVCO in the patch**: copies this module's oscillator drift to every other LunarVCO in the patch, as one undo step.
+- **Use these settings for new LunarVCO**: every LunarVCO you add from then on starts with this module's oscillator drift. Patches still open with their own saved value.
+
 ### LunarPapaSrapa
 
 ![LunarPapaSrapa panel](docs/images/LunarPapaSrapa.png)
@@ -403,6 +425,17 @@ The SOLAR 42F's "Papa Srapa" noise/drone voice: a low-frequency square-wave modu
 > **Patch ideas**
 > - Turn on both FM and AM with a fast Rate and high Modulation depth for the "sirens and space monsters" sounds the original Papa Srapa circuit is known for.
 > - Patch [LunarSequencer](#lunarsequencer)'s Clock Out into Sample & hold clock to resample the internal noise once per step, for a random stepped CV source.
+
+<a id="lunarpapasrapa-context-menu"></a>
+🖱️ **Context menu**
+
+![LunarPapaSrapa context menu](docs/images/LunarPapaSrapa_Menu.png)
+
+- **Theme** (see [Right-click menu](#right-click-menu)).
+- **Oscillator drift**
+  - The drift slider (see [Oscillator drift](#oscillator-drift)). It moves the audio oscillator only, not the LFO.
+- **Apply these settings to all LunarPapaSrapa in the patch**: copies this module's oscillator drift to every other LunarPapaSrapa in the patch, as one undo step.
+- **Use these settings for new LunarPapaSrapa**: every LunarPapaSrapa you add from then on starts with this module's oscillator drift. Patches still open with their own saved value.
 
 ### LunarLFO
 

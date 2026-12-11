@@ -79,11 +79,12 @@ struct DroneVoice {
     // active/mod: per-oscillator mute + "shared CV modulates this one" flags.
     // cv: shared pitch CV (already scaled by the attenuverter).
     // volt: VOLT knob+CV value, already clamped to 0..1 (0% = unchanged, 100% = full stroke).
+    // driftOctaves: per-oscillator drift offset (see Drift.hpp), nullptr = none.
     // Returns the summed sawtooth mix, after the tone (NOT yet divided by NUM_OSC or scaled to volts).
     float process(float sampleTime, float sampleRate,
                    const float pitchParams[NUM_OSC],
                    const bool active[NUM_OSC], const bool mod[NUM_OSC],
-                   float cv, float volt) {
+                   float cv, float volt, const float* driftOctaves = nullptr) {
         // 0%..50% (volt 0..0.5): ramp from unchanged (0) to max detune.
         // 50%..100% (volt 0.5..1): stay frozen at max detune (clamp holds it
         // at 1) while fmAmount ramps in below.
@@ -124,6 +125,9 @@ struct DroneVoice {
 
             float pitch = pitchParams[i] + (mod[i] ? cv : 0.f)
                           + detuneOctaves + fmAmount * fmSource * FM_DEPTH_OCTAVES;
+            if (driftOctaves) {
+                pitch += driftOctaves[i];
+            }
 
             float freq = dsp::FREQ_C4 * ambient::exp2Octaves(pitch);
             // Capped at maxOscillatorFreq() (20 kHz, or 0.45 fs below
@@ -215,7 +219,7 @@ struct DroneLights {
     // brightnesses (0..1) to brightness[].
     void update(const DroneVoice& voice, bool voiceRan, int samples, float sampleTime,
                 const float pitchParams[NUM_OSC], const bool active[NUM_OSC], const bool mod[NUM_OSC],
-                float cv, float volt, float brightness[NUM_OSC]) {
+                float cv, float volt, float brightness[NUM_OSC], const float* driftOctaves = nullptr) {
         float elapsed = samples * sampleTime;
         float coef = std::fmin(LAMBDA * elapsed, 1.f);
         float detuneOctaves = -DroneVoice::DETUNE_MAX_OCTAVES * clamp(volt * 2.f, 0.f, 1.f);
@@ -226,6 +230,9 @@ struct DroneLights {
                 travelled = voice.lastDeltaPhase[i] * samples;
             } else {
                 float pitch = pitchParams[i] + (mod[i] ? cv : 0.f) + detuneOctaves;
+                if (driftOctaves) {
+                    pitch += driftOctaves[i];
+                }
                 float freq = dsp::FREQ_C4 * ambient::exp2Octaves(pitch);
                 freq = clamp(freq, 0.f, ambient::maxOscillatorFreq(1.f / sampleTime));
                 travelled = freq * elapsed;

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+- Lunar50Drone, LunarVCO, LunarPapaSrapa: oscillator drift (right-click menu), per oscillator on Lunar50Drone ([#6](https://github.com/neilbgr/AmbientModules/issues/6)).
+- LunarVCO, LunarPapaSrapa: "Apply to all" and "Use for new" menu entries.
+
 ## 2.5.3 (2026-11-13)
 - LunarFilter, LunarSequencer, LunarPads, LunarJoystick: module bypass now passes signals through (see each module's note in the README).
 

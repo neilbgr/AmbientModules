@@ -1,7 +1,9 @@
 #include "plugin.hpp"
 #include "dsp/LunarVCOCore.hpp"
 #include "dsp/ADSREnvelope.hpp"
+#include "dsp/Drift.hpp"
 #include "PanelTheme.hpp"
+#include "DriftMenu.hpp"
 
 struct LunarVCO : Module {
     enum ParamIds {
@@ -19,6 +21,7 @@ struct LunarVCO : Module {
         RELEASE_PARAM,
         HOLD_PARAM,
         SELFGEN_PARAM,
+        DRIFT_PARAM,          // hidden: right-click menu slider (DriftMenu.hpp)
         NUM_PARAMS
     };
     enum InputIds {
@@ -53,6 +56,7 @@ struct LunarVCO : Module {
     LunarVCOCore vco[PORT_MAX_CHANNELS / 4];
     ADSREnvelope env[PORT_MAX_CHANNELS];
     dsp::SchmittTrigger gateTrigger[PORT_MAX_CHANNELS];
+    ambient::DriftBank<PORT_MAX_CHANNELS> drift; // one source per channel
 
     LunarVCO() {
         config(NUM_PARAMS, NUM_INPUTS, NUM_OUTPUTS, NUM_LIGHTS);
@@ -82,6 +86,20 @@ struct LunarVCO : Module {
         configInput(GATE_INPUT, "Gate");
         configOutput(ENV_OUTPUT, "Envelope");
         configInput(ENV_INPUT, "Envelope (overrides internal envelope, gate and hold when connected)");
+        configDriftParam(this, DRIFT_PARAM);
+        drift.seed(random::u32());
+        applyDriftDefaults(this, "LunarVCO", DRIFT_PARAM);
+    }
+
+    // Initialize: same state as a new module.
+    void onReset(const ResetEvent& e) override {
+        Module::onReset(e);
+        applyDriftDefaults(this, "LunarVCO", DRIFT_PARAM);
+    }
+
+    void paramsFromJson(json_t* rootJ) override {
+        resetDriftBeforeParamsLoad(this, DRIFT_PARAM, rootJ);
+        Module::paramsFromJson(rootJ);
     }
 
     void process(const ProcessArgs& args) override {
@@ -152,6 +170,10 @@ struct LunarVCO : Module {
             maxEnvValue = std::max(maxEnvValue, envValue);
         }
 
+        // Drift runs whether or not the envelope is open.
+        drift.process(args.sampleTime, params[DRIFT_PARAM].getValue(), channels);
+        bool driftRunning = drift.isRunning();
+
         // Pass 2: VCO engine, 4 channels (1 SIMD group) at a time.
         for (int base = 0; base < channels; base += 4) {
             simd::float_4 envValue4 = simd::float_4::load(&envValues[base]);
@@ -168,6 +190,9 @@ struct LunarVCO : Module {
             // all on the real hardware, so it can't share that silence-skip.
             if (oscOutputConnected || (vcoOutputConnected && simd::movemask(envValue4 > 0.f) != 0)) {
                 simd::float_4 pitch4 = tune + inputs[VOCT_INPUT].getPolyVoltageSimd<simd::float_4>(base);
+                if (driftRunning) {
+                    pitch4 += simd::float_4::load(&drift.octaves[base]);
+                }
                 simd::float_4 fmCv4 = inputs[FM_INPUT].getPolyVoltageSimd<simd::float_4>(base) * fmCvAtten;
                 simd::float_4 expFm4 = expMode ? fmCv4 : simd::float_4::zero();
                 simd::float_4 linFm4 = expMode ? simd::float_4::zero() : fmCv4 * 100.f; // Hz scale, adjustable by ear
@@ -271,7 +296,10 @@ struct LunarVCOWidget : ModuleWidget {
     }
 
     void appendContextMenu(Menu* menu) override {
+        LunarVCO* module = dynamic_cast<LunarVCO*>(this->module);
+        assert(module);
         appendAmbientThemeMenu(menu);
+        appendDriftOnlySettingsMenu(menu, module, "LunarVCO", LunarVCO::DRIFT_PARAM);
     }
 };
 

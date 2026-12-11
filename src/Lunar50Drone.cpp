@@ -2,7 +2,9 @@
 #include "dsp/AREnvelope.hpp"
 #include "dsp/DroneVoice.hpp"
 #include "dsp/Common.hpp"
+#include "dsp/Drift.hpp"
 #include "PanelTheme.hpp"
+#include "DriftMenu.hpp"
 
 struct Lunar50Drone : Module {
     static const int NUM_OSC = DroneVoice::NUM_OSC;
@@ -20,6 +22,7 @@ struct Lunar50Drone : Module {
         ATTACK_PARAM,
         RELEASE_PARAM,
         VOLT_PARAM,
+        DRIFT_PARAM, // hidden: right-click menu slider (DriftMenu.hpp)
         NUM_PARAMS
     };
     enum InputIds {
@@ -55,6 +58,16 @@ struct Lunar50Drone : Module {
     dsp::ClockDivider lightDivider;
     DroneLights oscLights;
 
+    // Oscillator drift: one source per channel and oscillator, index
+    // c * NUM_OSC + i. driftOscMask: bit i = oscillator i + 1 drifts.
+    ambient::DriftBank<PORT_MAX_CHANNELS * NUM_OSC> drift;
+    int driftOscMask = allDriftOscillators(NUM_OSC);
+    // Per-oscillator gain gliding to its mask bit (0 or 1), so ticking or
+    // unticking an oscillator eases its pitch instead of stepping it.
+    float driftOscGain[NUM_OSC] = {1.f, 1.f, 1.f, 1.f, 1.f};
+    // drift.octaves[] masked, per channel: only rebuilt when the bank steps.
+    float driftOctaves[PORT_MAX_CHANNELS][NUM_OSC] = {};
+
     Lunar50Drone() {
         config(NUM_PARAMS, NUM_INPUTS, NUM_OUTPUTS, NUM_LIGHTS);
         for (int i = 0; i < NUM_OSC; i++) {
@@ -77,6 +90,8 @@ struct Lunar50Drone : Module {
         configInput(ENV_INPUT, "Envelope CV (overrides internal envelope, gate and hold when connected — for chaining several drones on one envelope)");
 
         configParam(VOLT_PARAM, 0.f, 1.f, 0.f, "Volt (detune / FM)", "%", 0.f, 100.f);
+        configDriftParam(this, DRIFT_PARAM);
+        drift.seed(random::u32());
         configInput(VOLT_CV_INPUT, "Volt CV");
 
         lightDivider.setDivision(LIGHT_DIVISION);
@@ -90,8 +105,10 @@ struct Lunar50Drone : Module {
         applyFmTopology(this, 0);
         applyMixMode(this, MIX_FIXED);
         applyTone(this, 0);
+        applyDriftMask(this, allDriftOscillators(NUM_OSC));
         if (json_t* defaultsJ = copyAmbientModuleDefaults("Lunar50Drone")) {
             dataFromJson(defaultsJ);
+            driftAmountFromJson(defaultsJ, this, DRIFT_PARAM);
             json_decref(defaultsJ);
         }
     }
@@ -112,6 +129,16 @@ struct Lunar50Drone : Module {
     static void applyMixMode(engine::Module* m, int mode) {
         dynamic_cast<Lunar50Drone*>(m)->mixMode = mode;
     }
+    static void applyDriftMask(engine::Module* m, int mask) {
+        Lunar50Drone* d = dynamic_cast<Lunar50Drone*>(m);
+        d->driftOscMask = mask;
+        if (!d->drift.isRunning()) {
+            // Silent drift: no glide to hear, start at the target.
+            for (int i = 0; i < NUM_OSC; i++) {
+                d->driftOscGain[i] = ((mask >> i) & 1) ? 1.f : 0.f;
+            }
+        }
+    }
     // tone: menu index, 0 = hardware, 1 = bright.
     static void applyTone(engine::Module* m, int tone) {
         Lunar50Drone* d = dynamic_cast<Lunar50Drone*>(m);
@@ -128,7 +155,20 @@ struct Lunar50Drone : Module {
         json_object_set_new(rootJ, "fmTopology", json_integer(voice[0].fmTopology));
         json_object_set_new(rootJ, "mixMode", json_integer(mixMode));
         json_object_set_new(rootJ, "hardwareTone", json_boolean(voice[0].hardwareTone));
+        driftMaskToJson(rootJ, driftOscMask);
         return rootJ;
+    }
+
+    // What "Use these settings for new Lunar50Drone" saves.
+    json_t* defaultsToJson() {
+        json_t* rootJ = dataToJson();
+        driftAmountToJson(rootJ, this, DRIFT_PARAM);
+        return rootJ;
+    }
+
+    void paramsFromJson(json_t* rootJ) override {
+        resetDriftBeforeParamsLoad(this, DRIFT_PARAM, rootJ);
+        Module::paramsFromJson(rootJ);
     }
 
     void dataFromJson(json_t* rootJ) override {
@@ -149,6 +189,7 @@ struct Lunar50Drone : Module {
         json_t* hardwareToneJ = json_object_get(rootJ, "hardwareTone");
         bool hardwareTone = hardwareToneJ ? json_boolean_value(hardwareToneJ) : false;
         applyTone(this, hardwareTone ? 0 : 1);
+        applyDriftMask(this, driftMaskFromJson(rootJ, NUM_OSC));
     }
 
     void process(const ProcessArgs& args) override {
@@ -204,6 +245,25 @@ struct Lunar50Drone : Module {
         // Plugin-wide option (Oscillator LEDs menu), read once per sample.
         bool pitchLights = ambientPitchLights.load(std::memory_order_relaxed);
 
+        // Drift runs whether or not the envelope is open, so a note starts
+        // wherever the oscillators have wandered to.
+        drift.process(args.sampleTime, params[DRIFT_PARAM].getValue(), channels * NUM_OSC);
+        bool driftRunning = drift.isRunning();
+        if (drift.stepped) {
+            for (int i = 0; i < NUM_OSC; i++) {
+                float target = ((driftOscMask >> i) & 1) ? 1.f : 0.f;
+                driftOscGain[i] += (target - driftOscGain[i]) * drift.glideCoef;
+                if (std::fabs(target - driftOscGain[i]) < 1e-5f) {
+                    driftOscGain[i] = target;
+                }
+            }
+            for (int c = 0; c < channels; c++) {
+                for (int i = 0; i < NUM_OSC; i++) {
+                    driftOctaves[c][i] = drift.octaves[c * NUM_OSC + i] * driftOscGain[i];
+                }
+            }
+        }
+
         float maxEnvValue = 0.f;
         float cv0 = 0.f;
         float volt0 = 0.f;
@@ -233,7 +293,7 @@ struct Lunar50Drone : Module {
             // Envelope silent -> output would be zero anyway, skip the 5-oscillator engine entirely.
             float sawOut = 0.f;
             if (envAmount > 0.f) {
-                float mix = voice[c].process(args.sampleTime, args.sampleRate, pitchParams, active, mod, cv, volt);
+                float mix = voice[c].process(args.sampleTime, args.sampleRate, pitchParams, active, mod, cv, volt, driftRunning ? driftOctaves[c] : nullptr);
                 switch (mixMode) {
                     case MIX_FIXED:
                         sawOut = OUTPUT_VOLTAGE * mix / NUM_OSC * envAmount; // average of NUM_OSC oscillators, scaled to OUTPUT_VOLTAGE
@@ -280,7 +340,7 @@ struct Lunar50Drone : Module {
             }
         } else if (lightDivider.process()) {
             float brightness[NUM_OSC];
-            oscLights.update(voice[0], voice0Ran, LIGHT_DIVISION, args.sampleTime, pitchParams, active, mod, cv0, volt0, brightness);
+            oscLights.update(voice[0], voice0Ran, LIGHT_DIVISION, args.sampleTime, pitchParams, active, mod, cv0, volt0, brightness, driftRunning ? driftOctaves[0] : nullptr);
             for (int i = 0; i < NUM_OSC; i++) {
                 lights[ACTIVE_LIGHT + i].setBrightness(brightness[i]);
             }
@@ -370,6 +430,8 @@ struct Lunar50DroneWidget : ModuleWidget {
                 Lunar50Drone::applyTone(module, tone);
             }
         ));
+        appendDriftMenu(menu, module, Lunar50Drone::DRIFT_PARAM, Lunar50Drone::NUM_OSC,
+            [=]() { return module->driftOscMask; }, Lunar50Drone::applyDriftMask);
 
         // A blank line, lighter than a separator, before the two actions.
         menu->addChild(createMenuLabel(""));
@@ -392,6 +454,10 @@ struct Lunar50DroneWidget : ModuleWidget {
                     Lunar50Drone::applyFmTopology(other, module->voice[0].fmTopology);
                     Lunar50Drone::applyMixMode(other, module->mixMode);
                     Lunar50Drone::applyTone(other, module->toneIndex());
+                    pushIntFieldChange(other, "change drift oscillators", other->driftOscMask, module->driftOscMask,
+                                       Lunar50Drone::applyDriftMask, complexAction);
+                    Lunar50Drone::applyDriftMask(other, module->driftOscMask);
+                    applyDriftAmount(module, other, Lunar50Drone::DRIFT_PARAM, complexAction);
                 }
                 if (complexAction->isEmpty()) {
                     delete complexAction;
@@ -401,7 +467,7 @@ struct Lunar50DroneWidget : ModuleWidget {
             }
         ));
         menu->addChild(createMenuItem("Use these settings for new Lunar50Drone", "",
-            [=]() { setAmbientModuleDefaults("Lunar50Drone", module->dataToJson()); }
+            [=]() { setAmbientModuleDefaults("Lunar50Drone", module->defaultsToJson()); }
         ));
     }
 };
