@@ -10,7 +10,7 @@ The modules try to stay as faithful to the hardware as possible. As far as I kno
 
 | Module                            | What it does                                       | SOLAR 42F equivalent                       |
 |-----------------------------------|----------------------------------------------------|--------------------------------------------|
-| [Blank](#blank)                   | Blank panel                                        | —                                          |
+| [Blank](#blank)                   | Blank panel, resizable from 3 to 32 HP             | —                                          |
 | [Lunar50Drone](#lunar50drone)     | 5-oscillator sawtooth drone with a shared envelope | Drone voices 1, 2, 4, 5 "Classic Solar 50" |
 | [LunarVCO](#lunarvco)             | AS3340-style VCO with ADSR and hard sync           | Voices "VCO A / VCO B"                     |
 | [LunarPapaSrapa](#lunarpapasrapa) | FM/AM cross-modulated noise/drone voice            | Drone voices 3, 6 "Papa Srapa"             |
@@ -152,6 +152,11 @@ A few behaviors repeat across several modules and are only explained here:
 ![Blank panel](docs/images/Blank.png)
 
 An empty panel with no parameters, inputs, or outputs — a spacer/template module, not a functional sound source.
+
+- **Resizable**: drag its left or right edge to set its width, from 3 HP to 32 HP, in 1 HP steps. Rack stops the drag if a neighbouring module is in the way. A resize can be undone.
+- The logo and "Ambient Modules" stay centered; the rest of the width is filled with the theme's panel color. From 6 HP on, the screws move to the four corners.
+- The width is saved in the patch. Patches saved before Blank was resizable open at its old 3 HP.
+
 ### Lunar50Drone
 
 ![Lunar50Drone panel](docs/images/Lunar50Drone.png)
