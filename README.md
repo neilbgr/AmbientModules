@@ -603,7 +603,7 @@ The SOLAR 42F's 9-channel panoramic mixer page: one row per channel (In / Level 
 
 Placed just to the right of a [LunarMixer](#lunarmixer), LunarFilter brings the grit and the final touch of a SOLAR 42. It's a stereo filter: one filter for the left channel, another for the right. Don't forget the effects insert, which stands in for the hardware's famous effect cartridges: in VCV Rack / Cardinal you can insert your own reverbs, phasers, delays... your favourite effects, and dial in exactly how much of them you want. For a big sound, even one that overflows, the distortion is there for that.
 
-Reimplements the SOLAR 42F's "FILTER" block: two independent 12dB Polivoks-style multimode (Low-pass/Band-pass) filters, meant to follow [LunarMixer](#lunarmixer)'s stereo output, plus a shared distortion stage — same chain as the real hardware (Mixer → Dual filter → Distortion). Past the distortion stage, this module also adds a practical (not hardware-faithful) stereo FX-insert loop, for patching an arbitrary external effects chain in before the final Master level: Filter+Distortion → **Send** → *(your effects)* → **Return** → Blend → Master → Out.
+Reimplements the SOLAR 42F's "FILTER" block: two independent 12dB Polivoks-style multimode (Low-pass/Band-pass) filters, meant to follow [LunarMixer](#lunarmixer)'s stereo output, plus a shared distortion stage — same chain as the real hardware (Mixer → Dual filter → Distortion). Past the distortion stage, this module also adds a practical (not hardware-faithful) stereo FX-insert loop, for patching an arbitrary external effects chain in before the final Master level: Filter+Distortion → **Send** → *(your effects)* → **Return** → Blend → Master → Out. The distortion can also be moved after the loop, to distort your effects too (see *Distortion position* in the [Context menu](#lunarfilter-context-menu) below).
 
 The real hardware only exposes one CV input (Filter L's frequency only); this module adds a second, fully independent CV/amount pair for Filter R. With Link off, CV L/MOD L drives Filter L's frequency and CV R/MOD R drives Filter R's, completely independently. With Link on, both sum onto Filter L's frequency instead (Filter R's own Frequency knob and its CV R contribution are bypassed, following Filter L's effective frequency as usual). Resonance and the Low-pass/Band-pass switch always stay independent per filter, whether Link is on or not — confirmed against Elta Music's own demo videos of the hardware.
 
@@ -668,7 +668,7 @@ The real hardware only exposes one CV input (Filter L's frequency only); this mo
 
 📤 **Outputs**
 - **Send L/R**
-  - The insert loop's send to your external effects chain (post-filter, post-distortion, pre-Blend).
+  - The insert loop's send to your external effects chain (post-filter, pre-Blend). Also post-distortion, unless *Distortion position* is set to *After send/return* (see [Context menu](#lunarfilter-context-menu) below).
   - In the *1 poly jack* Send/Return I/O mode:
     - only Send L is used, carrying a 2-channel poly cable (channel 0 = L, channel 1 = R),
     - Send R stays visible but outputs a fixed 0V (unused).
@@ -683,6 +683,14 @@ The real hardware only exposes one CV input (Filter L's frequency only); this mo
     - Send R and Return R stay visible but go unused.
     - Send L/Return L instead carry a 2-channel poly cable each (L=channel 0, R=channel 1).
     - Lets a genuinely polyphonic external module (e.g. Fundamental's own VCF, which has a single poly cable in/out and no L/R jacks at all) sit directly in the insert loop without extra merge/split utility modules.
+- **Distortion position**
+  - *Before send/return* (default): Filter → Distortion → Send/Return → Blend → Master, so your effects receive the distorted signal and their output stays clean.
+  - *After send/return*: Filter → Send/Return → Blend → Distortion → Master.
+    - Send carries the clean filtered signal, and the dry/return mix is distorted as a whole: reverb and delay tails get the grit too.
+    - Turn Insert blend all the way up to distort only what comes back on Return.
+  - Both positions sound the same while Insert blend is at 0 or nothing is patched into Return.
+
+![LunarFilter Send/Return I/O submenu](docs/images/LunarFilter_Menu_SendReturnIO.png) ![LunarFilter Distortion position submenu](docs/images/LunarFilter_Menu_DistortionPosition.png)
 
 > [!NOTE]
 > Bypassing the module passes IN L/R straight to OUT L/R; the Send outputs go silent.
@@ -693,6 +701,7 @@ The real hardware only exposes one CV input (Filter L's frequency only); this mo
 > - Turn Link on and patch a slow [LunarLFO](#lunarlfo) into CV L or CV R for a filter sweep that moves both channels together.
 > - Turn Link off and patch a MIDI CC (via a MIDI-to-CV module) into CV L and [LunarLFO](#lunarlfo) into CV R for two independently modulated filter cutoffs.
 > - Patch Send L/R into a stereo effect (or Fundamental's VCF in *1 poly jack* mode) and its output back into Return L/R, then use Insert blend as a wet/dry mix, or patch an LFO/envelope into Insert blend CV for a moving wet/dry mix.
+> - Put a reverb or delay in the insert loop, set *Distortion position* to *After send/return*, and raise Gain and the distortion Blend for saturated, evolving tails.
 
 ### LunarJoystick
 

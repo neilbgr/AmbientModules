@@ -72,6 +72,14 @@ struct LunarFilter : Module {
     enum IOMode { IO_MONO_PAIR = 0, IO_POLY_BUS = 1 };
     int ioMode = IO_MONO_PAIR;
 
+    // Where the shared distortion stage sits relative to the insert loop.
+    // Before (default, the original order): filter -> distortion -> send/
+    // return/blend. After: filter -> send/return/blend -> distortion, so the
+    // external effects' output is distorted too. Both orders sound the same
+    // when Blend is 0 or nothing is patched into Return.
+    enum DistPosition { DIST_BEFORE_INSERT = 0, DIST_AFTER_INSERT = 1 };
+    int distPosition = DIST_BEFORE_INSERT;
+
     static constexpr float FREQ_MIN_HZ = 20.f;
     static constexpr float FREQ_MAX_HZ = 20000.f;
     static constexpr float FREQ_LOG2_RATIO = 9.965784f; // log2(FREQ_MAX_HZ / FREQ_MIN_HZ)
@@ -144,6 +152,7 @@ struct LunarFilter : Module {
     json_t* dataToJson() override {
         json_t* rootJ = json_object();
         json_object_set_new(rootJ, "ioMode", json_integer(ioMode));
+        json_object_set_new(rootJ, "distPosition", json_integer(distPosition));
         return rootJ;
     }
 
@@ -151,6 +160,12 @@ struct LunarFilter : Module {
         if (json_t* ioModeJ = json_object_get(rootJ, "ioMode")) {
             ioMode = ambient::clampIndex(json_integer_value(ioModeJ), IO_POLY_BUS + 1);
         }
+        // Absent from patches/presets saved before this option existed: those
+        // were made with the original order, so restore it explicitly.
+        json_t* distPositionJ = json_object_get(rootJ, "distPosition");
+        distPosition = distPositionJ
+            ? ambient::clampIndex(json_integer_value(distPositionJ), DIST_AFTER_INSERT + 1)
+            : DIST_BEFORE_INSERT;
     }
 
     void process(const ProcessArgs& args) override {
@@ -201,14 +216,18 @@ struct LunarFilter : Module {
         float distCv = inputs[DIST_CV_INPUT].getVoltage() / 10.f;
         float distAmt = clamp(params[DIST_PARAM].getValue() + distCv * params[DIST_MOD_PARAM].getValue(), 0.f, 1.f);
         float driveScale = 1.f + params[GAIN_PARAM].getValue() * MAX_DRIVE;
-        float wetL = ambient::fastTanh(filteredL * driveScale);
-        float wetR = ambient::fastTanh(filteredR * driveScale);
+        // Works in the same ~+-1 domain as the filters.
+        auto distort = [=](float x) {
+            return x * (1.f - distAmt) + ambient::fastTanh(x * driveScale) * distAmt;
+        };
+        bool distAfterInsert = (distPosition == DIST_AFTER_INSERT);
 
-        // Today's filtered+distorted signal becomes the pre-insert ("dry")
-        // signal: what's sent to the external FX loop, and what a bypassed
-        // or unpatched side falls back to.
-        float preInsertL = (filteredL * (1.f - distAmt) + wetL * distAmt) * 5.f;
-        float preInsertR = (filteredR * (1.f - distAmt) + wetR * distAmt) * 5.f;
+        // Pre-insert ("dry") signal, in volts: what's sent to the external
+        // FX loop, and what an unpatched side falls back to. Filtered +
+        // distorted, or only filtered when the distortion comes after the
+        // insert loop (see DistPosition).
+        float preInsertL = (distAfterInsert ? filteredL : distort(filteredL)) * 5.f;
+        float preInsertR = (distAfterInsert ? filteredR : distort(filteredR)) * 5.f;
 
         bool polyBus = (ioMode == IO_POLY_BUS);
 
@@ -260,6 +279,13 @@ struct LunarFilter : Module {
         float blend = clamp(params[BLEND_PARAM].getValue() + blendCv * params[BLEND_ATTEN_PARAM].getValue(), 0.f, 1.f);
         float blendedL = preInsertL * (1.f - blend) + retL * blend;
         float blendedR = preInsertR * (1.f - blend) + retR * blend;
+
+        // Distorts the dry/return mix as a whole. Back to the ~+-1 domain
+        // first, so Gain drives it exactly as in the other position.
+        if (distAfterInsert) {
+            blendedL = distort(blendedL / 5.f) * 5.f;
+            blendedR = distort(blendedR / 5.f) * 5.f;
+        }
 
         // Single Master knob at the very end of the chain, same convention
         // as LunarMixer::MASTER_VOL_PARAM (plain multiply, no dB curve).
@@ -376,6 +402,15 @@ struct LunarFilterWidget : ModuleWidget {
                 pushIntFieldChange(module, "change send/return I/O mode", module->ioMode, index,
                     [](engine::Module* m, int v) { dynamic_cast<LunarFilter*>(m)->ioMode = v; });
                 module->ioMode = index;
+            }
+        ));
+        menu->addChild(createIndexSubmenuItem("Distortion position",
+            {"Before send/return", "After send/return"},
+            [=]() { return module->distPosition; },
+            [=](int index) {
+                pushIntFieldChange(module, "change distortion position", module->distPosition, index,
+                    [](engine::Module* m, int v) { dynamic_cast<LunarFilter*>(m)->distPosition = v; });
+                module->distPosition = index;
             }
         ));
     }
