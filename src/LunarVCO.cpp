@@ -1,6 +1,7 @@
 #include "plugin.hpp"
 #include "dsp/LunarVCOCore.hpp"
 #include "dsp/ADSREnvelope.hpp"
+#include "dsp/EnvelopeBank.hpp"
 #include "dsp/Drift.hpp"
 #include "PanelTheme.hpp"
 #include "DriftMenu.hpp"
@@ -54,8 +55,7 @@ struct LunarVCO : Module {
     // stages can diverge per channel (asynchronous gates), and there's no
     // sin/exp in that hot loop to vectorize (see ADSREnvelope.hpp).
     LunarVCOCore vco[PORT_MAX_CHANNELS / 4];
-    ADSREnvelope env[PORT_MAX_CHANNELS];
-    dsp::SchmittTrigger gateTrigger[PORT_MAX_CHANNELS];
+    EnvelopeBank<ADSREnvelope> envelopes;
     ambient::DriftBank<PORT_MAX_CHANNELS> drift; // one source per channel
 
     LunarVCO() {
@@ -123,6 +123,7 @@ struct LunarVCO : Module {
         int channels = std::max({inputs[VOCT_INPUT].getChannels(), inputs[GATE_INPUT].getChannels(),
                                   inputs[FM_INPUT].getChannels(), inputs[SHAPE_CV_INPUT].getChannels(),
                                   inputs[SYNC_INPUT].getChannels(), inputs[ENV_INPUT].getChannels(), 1});
+        envelopes.setChannels(channels);
 
         bool expMode = params[LINEXP_PARAM].getValue() > 0.f;
         bool octaveOn = params[OCTAVE_PARAM].getValue() > 0.f;
@@ -142,7 +143,6 @@ struct LunarVCO : Module {
         float decayLambda = ADSREnvelope::lambdaFromKnob(params[DECAY_PARAM].getValue());
         float releaseLambda = ADSREnvelope::lambdaFromKnob(params[RELEASE_PARAM].getValue());
         bool envInputConnected = inputs[ENV_INPUT].isConnected();
-        bool gateInputConnected = inputs[GATE_INPUT].isConnected();
         bool vcoOutputConnected = outputs[VCO_OUTPUT].isConnected();
         bool oscOutputConnected = outputs[OSC_OUTPUT].isConnected();
 
@@ -160,11 +160,9 @@ struct LunarVCO : Module {
             if (envInputConnected) {
                 envValue = clamp(inputs[ENV_INPUT].getPolyVoltage(c) / 10.f, 0.f, 1.f);
             } else {
-                gateTrigger[c].process(inputs[GATE_INPUT].getPolyVoltage(c));
-                bool gate = gateTrigger[c].isHigh();
                 // Priority: ENV input > Hold button > Gate input.
-                bool effectiveGate = hold || (gateInputConnected && gate);
-                envValue = env[c].process(args.sampleTime, effectiveGate, selfGen, attackLambda, decayLambda, sustain, releaseLambda);
+                bool effectiveGate = envelopes.processGate(c, inputs[GATE_INPUT].getPolyVoltage(c), hold);
+                envValue = envelopes.env[c].process(args.sampleTime, effectiveGate, selfGen, attackLambda, decayLambda, sustain, releaseLambda);
             }
             envValues[c] = envValue;
             maxEnvValue = std::max(maxEnvValue, envValue);

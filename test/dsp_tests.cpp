@@ -15,6 +15,8 @@
 #include "dsp/LunarVCOCore.hpp"
 #include "dsp/DroneVoice.hpp"
 #include "dsp/Drift.hpp"
+#include "dsp/SampleHold.hpp"
+#include "dsp/EnvelopeBank.hpp"
 
 using namespace rack;
 
@@ -28,6 +30,22 @@ extern "C" NVGcolor nvgRGBA(unsigned char r, unsigned char g, unsigned char b, u
     c.a = a / 255.f;
     return c;
 }
+
+// Same for Rack's global generator (seeds SampleHoldBank's noise): fixed
+// seed, so runs are repeatable.
+namespace rack {
+namespace random {
+Xoroshiro128Plus& local() {
+    static Xoroshiro128Plus rng;
+    static bool seeded = false;
+    if (!seeded) {
+        rng.seed(1, 2);
+        seeded = true;
+    }
+    return rng;
+}
+} // namespace random
+} // namespace rack
 extern "C" NVGcolor nvgRGB(unsigned char r, unsigned char g, unsigned char b) {
     return nvgRGBA(r, g, b, 255);
 }
@@ -353,6 +371,46 @@ static void testEnvelopes() {
         check(peak == 1.f && y == 0.f, "AR envelope: reaches exactly 1 then exactly 0", "peak %g, end %g", peak, y);
     }
 
+    // AR: the longest attack lands smoothly on 1 (it used to end with a step).
+    {
+        AREnvelope env;
+        float slow = AREnvelope::lambdaFromKnob(1.f), maxStep = 0.f, prev = 0.f;
+        for (int n = 0; n < 48000 * 100; n++) {
+            float y = env.process(st, true, slow, slow);
+            maxStep = std::fmax(maxStep, std::fabs(y - prev));
+            prev = y;
+        }
+        check(maxStep < 1e-5f && prev == 1.f, "AR envelope: no step at the end of a 15 s attack", "max step %g, end %g", maxStep, prev);
+    }
+
+    // Envelope bank: a gate with a small offset still closes, and channels
+    // that disappeared mid-note come back silent.
+    {
+        EnvelopeBank<ADSREnvelope> bank;
+        float l = ADSREnvelope::lambdaFromKnob(0.2f);
+        auto run = [&](int channels, float gateVoltage) {
+            float y = 0.f;
+            for (int n = 0; n < 4800; n++) {
+                bank.setChannels(channels);
+                for (int c = 0; c < channels; c++) {
+                    y = bank.env[c].process(st, bank.processGate(c, gateVoltage, false), false, l, l, 0.7f, l);
+                }
+            }
+            return y;
+        };
+        bool held = run(4, 10.f) > 0.5f;
+        bank.setChannels(1);
+        bank.setChannels(4);
+        bool silent = bank.env[0].out > 0.5;
+        for (int c = 1; c < 4; c++) {
+            silent = silent && bank.env[c].process(st, bank.processGate(c, 0.f, false), false, l, l, 0.7f, l) == 0.f;
+        }
+        check(held && silent, "Envelope bank: dropped channels come back silent");
+        run(4, 10.f);
+        run(4, 0.05f);
+        check(!bank.processGate(0, 0.05f, false) && bank.processGate(0, 0.05f, true), "Envelope bank: 0.05V closes the gate, Hold overrides it");
+    }
+
     // ADSR: release reaches exactly 0 and goes idle, for every release time.
     {
         bool ok = true;
@@ -399,6 +457,224 @@ static void testEnvelopes() {
         float bound = 0.6f * d * st * 1.0001f;
         check(maxStep <= bound, "ADSR envelope: sustain change glides at the decay rate", "max step %g (bound %g)", maxStep, bound);
         check(std::fabs(y - 0.2f) < 1e-6f, "ADSR envelope: settles on the new sustain level", "end %g", y);
+    }
+
+    // ADSR: switching Self-generation on or off, at any point of the note,
+    // never steps the output (it used to jump by out * (1 - Sustain)).
+    {
+        float a = ADSREnvelope::lambdaFromKnob(0.4f), d = ADSREnvelope::lambdaFromKnob(0.4f), r = ADSREnvelope::lambdaFromKnob(0.4f);
+        float sustain = 0.3f, maxStep = 0.f;
+        for (int toggleAt = 100; toggleAt < 24000; toggleAt += 97) {
+            for (int startSelf = 0; startSelf < 2; startSelf++) {
+                ADSREnvelope env;
+                float prev = 0.f;
+                for (int n = 0; n < toggleAt + 1000; n++) {
+                    bool self = (n < toggleAt) == (startSelf == 1);
+                    // Gate released at 12000: covers toggling in Release too.
+                    float y = env.process(st, n < 12000, self, a, d, sustain, r);
+                    maxStep = std::fmax(maxStep, std::fabs(y - prev));
+                    prev = y;
+                }
+            }
+        }
+        // Fastest envelope slope plus the depth glide.
+        float bound = (1.f + 2.f * ADSREnvelope::TARGET_OVERSHOOT) * a * st + st / ADSREnvelope::DEPTH_GLIDE_TIME;
+        check(maxStep <= bound * 1.001f, "ADSR envelope: no jump when Self-generation is switched", "max step %g (bound %g)", maxStep, bound);
+    }
+
+    // ADSR: without switching, the output is exactly the raw envelope in
+    // ADSR mode, and the raw envelope times Sustain in Self-generation.
+    {
+        float a = ADSREnvelope::lambdaFromKnob(0.2f), d = ADSREnvelope::lambdaFromKnob(0.3f), r = ADSREnvelope::lambdaFromKnob(0.3f);
+        bool same = true;
+        for (int self = 0; self < 2; self++) {
+            ADSREnvelope env;
+            for (int n = 0; n < 96000; n++) {
+                float y = env.process(st, n % 30000 < 20000, self == 1, a, d, 0.35f, r);
+                same = same && y == (float)(self == 1 ? env.out * 0.35f : env.out);
+            }
+        }
+        check(same, "ADSR envelope: depth glide is inactive without a switch");
+    }
+
+    // ADSR: the longest times land smoothly on their target. In float, the
+    // increment stalled short of it and the rest came as one 0.02 step.
+    {
+        float slow = ADSREnvelope::lambdaFromKnob(1.f);
+        float maxStep = 0.f, peak = 0.f, prev = 0.f;
+        ADSREnvelope env;
+        for (int n = 0; n < 48000 * 200; n++) {
+            float y = env.process(st, true, false, slow, slow, 0.7f, slow);
+            maxStep = std::fmax(maxStep, std::fabs(y - prev));
+            peak = std::fmax(peak, y);
+            prev = y;
+        }
+        check(maxStep < 1e-5f && peak < 1.0001f, "ADSR envelope: no step at the end of 15 s stages", "max step %g, peak %g", maxStep, peak);
+    }
+
+    // ADSR: Self-generation's period doesn't depend on Sustain.
+    {
+        float a = ADSREnvelope::lambdaFromKnob(0.2f), d = ADSREnvelope::lambdaFromKnob(0.3f), r = ADSREnvelope::lambdaFromKnob(0.3f);
+        int loops[2] = {0, 0};
+        for (int i = 0; i < 2; i++) {
+            ADSREnvelope env;
+            ADSREnvelope::Stage prevStage = env.stage;
+            for (int n = 0; n < 480000; n++) {
+                env.process(st, true, true, a, d, i ? 1.f : 0.2f, r);
+                loops[i] += (env.stage == ADSREnvelope::STAGE_ATTACK && prevStage == ADSREnvelope::STAGE_RELEASE);
+                prevStage = env.stage;
+            }
+        }
+        check(loops[0] == loops[1] && loops[0] > 5, "ADSR envelope: Self-generation period independent of Sustain", "%g vs %g loops", (double)loops[0], (double)loops[1]);
+    }
+}
+
+// --- Sample & hold ----------------------------------------------------------
+
+static void testSampleHold() {
+    // Known seeds instead of random::u32() so the expected noise is known.
+    auto seed = [](SampleHoldBank& bank) {
+        for (int c = 0; c < PORT_MAX_CHANNELS; c++) {
+            bank.noiseState[c] = 1000u * (c + 1) + 1u;
+        }
+    };
+    // Connected ports: Rack's engine sets the channel count to 1 or more.
+    auto connect = [](engine::Port& port, int channels) {
+        port.channels = channels;
+    };
+
+    // Noise, mono clock: one channel, changes on rising edges only, -5..+5V,
+    // same sequence as LunarPapaSrapa's original formula.
+    {
+        SampleHoldBank bank;
+        seed(bank);
+        uint32_t ref = bank.noiseState[0];
+        engine::Input signal, clock;
+        engine::Output out;
+        connect(clock, 1);
+        connect(out, 1);
+        bool ok = true;
+        float expected = 0.f, lo = 0.f, hi = 0.f;
+        for (int n = 0; n < 200000; n++) {
+            bool high = n % 10 >= 5;
+            if (n % 10 == 5) {
+                expected = PapaSrapaCore::nextNoise(ref) * 5.f;
+            }
+            clock.setVoltage(high ? 10.f : 0.f);
+            bank.process(signal, clock, out);
+            ok = ok && out.getVoltage() == expected && out.getChannels() == 1;
+            lo = std::fmin(lo, out.getVoltage());
+            hi = std::fmax(hi, out.getVoltage());
+        }
+        check(ok, "S&H: new noise value on each rising edge only, held in between");
+        check(lo >= -5.f && hi <= 5.f && lo < -4.9f && hi > 4.9f, "S&H: noise spans -5..+5V", "%g .. %g", lo, hi);
+    }
+
+    // A clock resting slightly above 0V still re-arms.
+    {
+        SampleHoldBank bank;
+        engine::Input signal, clock;
+        engine::Output out;
+        connect(clock, 1);
+        connect(out, 1);
+        int changes = 0;
+        float prev = 0.f;
+        for (int n = 0; n < 100; n++) {
+            clock.setVoltage(n % 10 >= 5 ? 10.f : 0.05f);
+            bank.process(signal, clock, out);
+            changes += out.getVoltage() != prev;
+            prev = out.getVoltage();
+        }
+        check(changes == 10, "S&H: a clock with a small offset still re-arms", "%g samples", (double)changes);
+    }
+
+    // Noise channels: one mono clock edge gives that many different values.
+    {
+        SampleHoldBank bank;
+        seed(bank);
+        engine::Input signal, clock;
+        engine::Output out;
+        connect(clock, 1);
+        connect(out, 1);
+        bank.process(signal, clock, out, 16);
+        clock.setVoltage(10.f);
+        bank.process(signal, clock, out, 16);
+        bool distinct = out.getChannels() == 16;
+        for (int c = 0; c < 16; c++) {
+            for (int k = 0; k < c; k++) {
+                distinct = distinct && out.getVoltage(c) != out.getVoltage(k);
+            }
+        }
+        check(distinct, "S&H: 16 noise channels from a mono clock, all different");
+    }
+
+    // Channel count: the setting only applies to noise with a mono clock.
+    {
+        engine::Input none, mono, poly3, poly5;
+        connect(mono, 1);
+        connect(poly3, 3);
+        connect(poly5, 5);
+        check(SampleHoldBank::channelCount(none, none, 0) == 1 && SampleHoldBank::channelCount(none, mono, 0) == 1
+                  && SampleHoldBank::channelCount(poly5, poly3, 0) == 5 && SampleHoldBank::channelCount(none, mono, 8) == 8
+                  && SampleHoldBank::channelCount(none, poly3, 8) == 3 && SampleHoldBank::channelCount(mono, mono, 8) == 1
+                  && SampleHoldBank::channelCount(poly5, mono, 8) == 5,
+              "S&H: channel count follows the cables or the noise setting");
+    }
+
+    // Patched signal: a mono clock samples every channel of a poly signal.
+    {
+        SampleHoldBank bank;
+        engine::Input signal, clock;
+        engine::Output out;
+        connect(signal, 4);
+        connect(clock, 1);
+        connect(out, 1);
+        for (int c = 0; c < 4; c++) {
+            signal.setVoltage(c - 1.5f, c);
+        }
+        bank.process(signal, clock, out);
+        clock.setVoltage(10.f);
+        bank.process(signal, clock, out);
+        for (int c = 0; c < 4; c++) {
+            signal.setVoltage(9.f, c); // no new edge: must not be sampled
+        }
+        bank.process(signal, clock, out);
+        bool ok = out.getChannels() == 4;
+        for (int c = 0; c < 4; c++) {
+            ok = ok && out.getVoltage(c) == c - 1.5f;
+        }
+        check(ok, "S&H: mono clock samples and holds a poly signal");
+    }
+
+    // Manual sample (LunarSH's Hold button): works with nothing patched and
+    // on every channel, and doesn't disturb the clock's edge detection.
+    {
+        SampleHoldBank bank;
+        seed(bank);
+        uint32_t ref = bank.noiseState[0];
+        engine::Input signal, clock;
+        engine::Output out;
+        connect(out, 1);
+        bank.process(signal, clock, out, 4);
+        bank.process(signal, clock, out, 4, true);
+        float first = PapaSrapaCore::nextNoise(ref) * 5.f;
+        bool ok = out.getChannels() == 4 && out.getVoltage(0) == first;
+        for (int c = 1; c < 4; c++) {
+            ok = ok && out.getVoltage(c) != 0.f && out.getVoltage(c) != first;
+        }
+        bank.process(signal, clock, out, 4);
+        ok = ok && out.getVoltage(0) == first;
+        check(ok, "S&H: manual sample without a clock, held afterwards");
+
+        // Clock edge on the same sample: one new value, no second one later.
+        connect(clock, 1);
+        clock.setVoltage(10.f);
+        bank.process(signal, clock, out, 4, true);
+        float second = PapaSrapaCore::nextNoise(ref) * 5.f;
+        ok = out.getVoltage(0) == second;
+        bank.process(signal, clock, out, 4);
+        ok = ok && out.getVoltage(0) == second;
+        check(ok, "S&H: manual sample on a clock edge samples once");
     }
 }
 
@@ -1317,6 +1593,7 @@ int main() {
     testFilterSin();
     testFilterNan();
     testEnvelopes();
+    testSampleHold();
     testCommon();
     testPapaSrapaModulatorCache();
     testVcoAliasing();

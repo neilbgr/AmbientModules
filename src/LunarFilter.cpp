@@ -149,6 +149,13 @@ struct LunarFilter : Module {
         delete static_cast<FilterExpanderMessage*>(leftExpander.consumerMessage);
     }
 
+    // Initialize also resets the context-menu settings, not only the params.
+    void onReset(const ResetEvent& e) override {
+        Module::onReset(e);
+        ioMode = IO_MONO_PAIR;
+        distPosition = DIST_BEFORE_INSERT;
+    }
+
     json_t* dataToJson() override {
         json_t* rootJ = json_object();
         json_object_set_new(rootJ, "ioMode", json_integer(ioMode));

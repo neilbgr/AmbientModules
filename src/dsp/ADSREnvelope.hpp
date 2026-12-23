@@ -21,12 +21,19 @@ struct ADSREnvelope {
     // in bounded time, instead of approaching it forever (same trick as
     // Fundamental's ADSR, which uses 1.01f for its attack target).
     static constexpr float TARGET_OVERSHOOT = 0.01f;
+    // Time for `depth` below to glide across its full 0..1 range.
+    static constexpr float DEPTH_GLIDE_TIME = 0.005f;
 
     enum Stage { STAGE_IDLE, STAGE_ATTACK, STAGE_DECAY, STAGE_SUSTAIN, STAGE_RELEASE };
 
-    float out = 0.f;
+    // Double: with multi-second times the per-sample increment gets too small
+    // for a float well before the target, and the snap in process() then
+    // jumped the rest (0.2V on a 10V output at 15s/48kHz).
+    double out = 0.0;
     Stage stage = STAGE_IDLE;
     bool prevGate = false;
+    // Scale of the returned value: Sustain in Self-generation, 1 otherwise.
+    float depth = 1.f;
 
     // knobValue in [0,1] -> lambda (1/time). Attack/decay/release knobs are
     // non-poly (same for every channel), so callers should compute the 3
@@ -40,6 +47,21 @@ struct ADSREnvelope {
     // Returns the envelope value in [0, 1].
     float process(float sampleTime, bool gate, bool selfGenerate,
                    float attackLambda, float decayLambda, float sustainLevel, float releaseLambda) {
+        // Switching Self-generation while the envelope is open changes the
+        // output scale: glide there instead of stepping. Nothing to hear at
+        // 0, so a new note (or loop) always starts at the right depth.
+        float depthTarget = selfGenerate ? sustainLevel : 1.f;
+        if (out <= 0.f) {
+            depth = depthTarget;
+        } else if (depth != depthTarget) {
+            float maxStep = sampleTime / DEPTH_GLIDE_TIME;
+            depth += clamp(depthTarget - depth, -maxStep, maxStep);
+            // Lands exactly: depth + (target - depth) can be off by a rounding.
+            if (std::fabs(depthTarget - depth) < 1e-6f) {
+                depth = depthTarget;
+            }
+        }
+
         bool risingEdge = gate && !prevGate;
         prevGate = gate;
 
@@ -54,8 +76,8 @@ struct ADSREnvelope {
             stage = STAGE_ATTACK;
         }
 
-        float target = 0.f;
-        float lambda = 0.f;
+        double target = 0.0;
+        double lambda = 0.0;
         switch (stage) {
             case STAGE_ATTACK:  target = 1.f + TARGET_OVERSHOOT; lambda = attackLambda;  break;
             case STAGE_DECAY:   target = sustainLevel;            lambda = decayLambda;   break;
@@ -68,7 +90,7 @@ struct ADSREnvelope {
             default: break;
         }
 
-        float y = out + (target - out) * lambda * sampleTime;
+        double y = out + (target - out) * lambda * sampleTime;
         out = (out == y) ? target : y;
 
         if (stage == STAGE_ATTACK && out >= 1.f) {
@@ -84,6 +106,6 @@ struct ADSREnvelope {
 
         // Self-generation scales the internal 0..1 sweep by Sustain after
         // the fact — depth without touching the timing computed above.
-        return selfGenerate ? out * sustainLevel : out;
+        return (float)(out * depth);
     }
 };

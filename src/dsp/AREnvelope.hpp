@@ -14,7 +14,9 @@ struct AREnvelope {
     // forever (same trick as ADSREnvelope/Fundamental's ADSR).
     static constexpr float TARGET_OVERSHOOT = 0.01f;
 
-    float out = 0.f;
+    // Double, for the same reason as ADSREnvelope::out: in float, very long
+    // stages stalled short of their target and jumped the rest.
+    double out = 0.0;
 
     // knobValue in [0,1] -> lambda (1/time) in exponential taper MIN_TIME..MAX_TIME.
     // Attack/release knobs are non-poly (same for every channel), so callers
@@ -27,14 +29,14 @@ struct AREnvelope {
 
     // Returns the current envelope value in [0, 1].
     float process(float sampleTime, bool gate, float attackLambda, float releaseLambda) {
-        float target = gate ? (1.f + TARGET_OVERSHOOT) : -TARGET_OVERSHOOT;
-        float lambda = (target > out) ? attackLambda : releaseLambda;
-        float y = out + (target - out) * lambda * sampleTime;
+        double target = gate ? (1.f + TARGET_OVERSHOOT) : -TARGET_OVERSHOOT;
+        double lambda = (target > out) ? attackLambda : releaseLambda;
+        double y = out + (target - out) * lambda * sampleTime;
         out = (out == y) ? target : y; // snap to avoid a floating-point stall
         // Clamping the state itself (not just the returned value) pins it at
         // an exact 0/1 once crossed, so a caller can test out==0.f cheaply to
         // detect real silence instead of chasing an asymptotic tail.
-        out = clamp(out, 0.f, 1.f);
-        return out;
+        out = std::min(std::max(out, 0.0), 1.0);
+        return (float)out;
     }
 };

@@ -1,6 +1,8 @@
 #include "plugin.hpp"
 #include "dsp/PapaSrapaCore.hpp"
 #include "dsp/AREnvelope.hpp"
+#include "dsp/EnvelopeBank.hpp"
+#include "dsp/SampleHold.hpp"
 #include "dsp/Drift.hpp"
 #include "PanelTheme.hpp"
 #include "DriftMenu.hpp"
@@ -101,22 +103,13 @@ struct LunarPapaSrapa : Module {
     // LFO/FM-AM source and its own LFO_OUTPUT lane. Scalar loop, not SIMD:
     // cheap enough that a plain per-channel loop isn't worth vectorizing.
     PapaSrapaModulator modulator[PORT_MAX_CHANNELS];
-    AREnvelope envelope[PORT_MAX_CHANNELS];
-    dsp::SchmittTrigger gateTrigger[PORT_MAX_CHANNELS];
+    EnvelopeBank<AREnvelope> envelopes;
     // S&H is a section independent from the rest of the panel, with its own
-    // channel count driven by Signal/Clock (see process()) — one trigger/held
-    // value/noise-PRNG state per channel, mirroring gateTrigger/envelope
-    // above. Each channel's shNoiseState is seeded differently so unpatched
-    // Signal (normalled to noise) doesn't sample identical "random" values
-    // on every channel at once — and seeded from Rack's global RNG rather
-    // than a fixed constant, so two PapaSrapa instances (or the same patch
-    // loaded twice) don't produce identical S&H sequences.
-    dsp::SchmittTrigger shClockTrigger[PORT_MAX_CHANNELS];
-    float shValue[PORT_MAX_CHANNELS] = {};
-    uint32_t shNoiseState[PORT_MAX_CHANNELS];
+    // channel count driven by Signal/Clock (see dsp/SampleHold.hpp).
+    SampleHoldBank sampleHold;
     // The white-noise mix into the audio output gets its own generator per
     // poly voice too, so voices stay uncorrelated — decoupled from
-    // shNoiseState above since the two are gated separately.
+    // the S&H's own noise since the two are gated separately.
     uint32_t noiseState[PORT_MAX_CHANNELS];
     // Drift of the audio oscillator (not of the LFO), one source per channel.
     ambient::DriftBank<PORT_MAX_CHANNELS> drift;
@@ -130,7 +123,6 @@ struct LunarPapaSrapa : Module {
         config(NUM_PARAMS, NUM_INPUTS, NUM_OUTPUTS, NUM_LIGHTS);
         // xorshift32 must never be seeded with 0 (it would stay stuck at 0).
         for (int c = 0; c < PORT_MAX_CHANNELS; c++) {
-            shNoiseState[c] = random::u32() | 1u;
             noiseState[c] = random::u32() | 1u;
         }
 
@@ -201,7 +193,6 @@ struct LunarPapaSrapa : Module {
 
         bool holdActive = params[HOLD_PARAM].getValue() > 0.f;
         bool envInputConnected = inputs[ENV_INPUT].isConnected();
-        bool gateInputConnected = inputs[GATE_INPUT].isConnected();
         // Attack/Release knobs are non-poly (same for every channel) — compute
         // the lambdas once here instead of recomputing approxExp2_taylor5
         // per channel inside the loop below.
@@ -210,7 +201,6 @@ struct LunarPapaSrapa : Module {
 
         bool lfoOutputConnected = outputs[LFO_OUTPUT].isConnected();
         bool vcoOutputConnected = outputs[VCO_OUT].isConnected();
-        bool shInputConnected = inputs[SH_INPUT].isConnected();
         float noiseAmount = params[NOISE_PARAM].getValue();
 
         // Poly channel count driven by CV, gate, AND the envelope input, so
@@ -225,6 +215,7 @@ struct LunarPapaSrapa : Module {
         int channels = std::max({inputs[PITCH_CV_INPUT].getChannels(), inputs[GATE_INPUT].getChannels(),
                                   inputs[MOD_CV_INPUT].getChannels(), inputs[DIVIDER_CV_INPUT].getChannels(),
                                   inputs[ENV_INPUT].getChannels(), 1});
+        envelopes.setChannels(channels);
 
         // Pass 1: envelopes are cheap (no std::exp) — compute them all up
         // front so we know whether ANY channel needs the expensive
@@ -239,9 +230,8 @@ struct LunarPapaSrapa : Module {
             if (envInputConnected) {
                 envValue = inputs[ENV_INPUT].getPolyVoltage(c) / 10.f;
             } else {
-                gateTrigger[c].process(inputs[GATE_INPUT].getPolyVoltage(c));
-                bool gateHigh = holdActive || (gateInputConnected && gateTrigger[c].isHigh());
-                envValue = envelope[c].process(args.sampleTime, gateHigh, attackLambda, releaseLambda);
+                bool gateHigh = envelopes.processGate(c, inputs[GATE_INPUT].getPolyVoltage(c), holdActive);
+                envValue = envelopes.env[c].process(args.sampleTime, gateHigh, attackLambda, releaseLambda);
             }
             envValues[c] = envValue;
             float envAmount = clamp(envValue, 0.f, 1.f);
@@ -296,16 +286,8 @@ struct LunarPapaSrapa : Module {
 
         // S&H is a section independent from the rest of the panel: its own
         // channel count, driven by Signal/Clock rather than Pitch/Gate/Env.
-        int shChannels = std::max(std::max(inputs[SH_INPUT].getChannels(), inputs[SH_CLOCK_INPUT].getChannels()), 1);
-        for (int c = 0; c < shChannels; c++) {
-            if (shClockTrigger[c].process(inputs[SH_CLOCK_INPUT].getPolyVoltage(c))) {
-                shValue[c] = shInputConnected ? inputs[SH_INPUT].getPolyVoltage(c) / OUTPUT_VOLTAGE
-                                               : PapaSrapaCore::nextNoise(shNoiseState[c]);
-            }
-            outputs[SH_OUTPUT].setVoltage(shValue[c] * OUTPUT_VOLTAGE, c);
-        }
-        outputs[SH_OUTPUT].setChannels(shChannels);
-        lights[SH_LIGHT].setBrightness(clamp(std::fabs(shValue[0]), 0.f, 1.f));
+        sampleHold.process(inputs[SH_INPUT], inputs[SH_CLOCK_INPUT], outputs[SH_OUTPUT]);
+        lights[SH_LIGHT].setBrightness(sampleHold.brightness());
 
         float maxEnvValue = 0.f;
         for (int c = 0; c < channels; c++) {

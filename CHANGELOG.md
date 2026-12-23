@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.7.0 (2026-12-23)
+- New module LunarSH: LunarPapaSrapa's polyphonic sample & hold on its own, with up to 16 noise channels from one clock, a Hold button to sample by hand and one LED per channel.
+- New module LunarEG: LunarVCO's polyphonic ADSR envelope on its own, with Self-generation and Hold.
+- LunarFilter: "Distortion position" menu setting, to distort the send/return effects too ([#7](https://github.com/neilbgr/AmbientModules/issues/7)).
+- LunarVCO: switching Self-generation during a note no longer makes the envelope jump.
+- Lunar50Drone, LunarVCO, LunarPapaSrapa: very long envelope stages no longer end with a small step; gates (and the sample & hold clock) resting slightly above 0V are now seen as low; unplugging a polyphonic cable mid-chord no longer leaves ghost release tails.
+- LunarFilter: Initialize also resets the right-click menu settings.
+
 ## 2.6.0 (2026-12-11)
 - Lunar50Drone, LunarVCO, LunarPapaSrapa: oscillator drift (right-click menu), per oscillator on Lunar50Drone ([#6](https://github.com/neilbgr/AmbientModules/issues/6)).
 - LunarVCO, LunarPapaSrapa: "Apply to all" and "Use for new" menu entries.

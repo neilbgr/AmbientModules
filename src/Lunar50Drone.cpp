@@ -1,5 +1,6 @@
 #include "plugin.hpp"
 #include "dsp/AREnvelope.hpp"
+#include "dsp/EnvelopeBank.hpp"
 #include "dsp/DroneVoice.hpp"
 #include "dsp/Common.hpp"
 #include "dsp/Drift.hpp"
@@ -48,8 +49,7 @@ struct Lunar50Drone : Module {
 
     DroneVoice voice[PORT_MAX_CHANNELS];
     dsp::SchmittTrigger trigTrigger[NUM_OSC];
-    AREnvelope envelope[PORT_MAX_CHANNELS];
-    dsp::SchmittTrigger gateTrigger[PORT_MAX_CHANNELS];
+    EnvelopeBank<AREnvelope> envelopes;
 
     // Oscillator LEDs (see DroneLights): channel 0, updated every
     // LIGHT_DIVISION samples, only when the pack-wide Oscillator LEDs
@@ -200,6 +200,7 @@ struct Lunar50Drone : Module {
         // unpatched.
         int channels = std::max({inputs[CV_INPUT].getChannels(), inputs[GATE_INPUT].getChannels(),
                                   inputs[VOLT_CV_INPUT].getChannels(), inputs[ENV_INPUT].getChannels(), 1});
+        envelopes.setChannels(channels);
 
         bool active[NUM_OSC];
         bool mod[NUM_OSC];
@@ -239,7 +240,6 @@ struct Lunar50Drone : Module {
         float attackLambda = AREnvelope::lambdaFromKnob(params[ATTACK_PARAM].getValue());
         float releaseLambda = AREnvelope::lambdaFromKnob(params[RELEASE_PARAM].getValue());
         bool envInputConnected = inputs[ENV_INPUT].isConnected();
-        bool gateInputConnected = inputs[GATE_INPUT].isConnected();
         float atten = params[ATTEN_PARAM].getValue();
 
         // Plugin-wide option (Oscillator LEDs menu), read once per sample.
@@ -282,10 +282,9 @@ struct Lunar50Drone : Module {
             if (envInputConnected) {
                 envValue = inputs[ENV_INPUT].getPolyVoltage(c) / 10.f;
             } else {
-                gateTrigger[c].process(inputs[GATE_INPUT].getPolyVoltage(c));
-                bool gateHigh = holdActive || (gateInputConnected && gateTrigger[c].isHigh());
+                bool gateHigh = envelopes.processGate(c, inputs[GATE_INPUT].getPolyVoltage(c), holdActive);
 
-                envValue = envelope[c].process(args.sampleTime, gateHigh, attackLambda, releaseLambda);
+                envValue = envelopes.env[c].process(args.sampleTime, gateHigh, attackLambda, releaseLambda);
             }
             float envAmount = clamp(envValue, 0.f, 1.f);
             maxEnvValue = std::max(maxEnvValue, envAmount);

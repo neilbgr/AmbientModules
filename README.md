@@ -21,6 +21,8 @@ The modules try to stay as faithful to the hardware as possible. As far as I kno
 | [LunarJoystick](#lunarjoystick)   | Draggable XY pad / CV position source, per-axis range + offset | Joystick block                  |
 | [LunarPads](#lunarpads)           | 6-pad momentary/latching gate source for the drone voices | "DRONE KEYS" pushbutton grid        |
 | [LunarDetector](#lunardetector)   | External-source preamp with envelope follower + gate detector | Contact mic + Envelope follower block |
+| [LunarSH](#lunarsh)               | Polyphonic sample & hold with internal white noise | S&H section of the "Papa Srapa" voices     |
+| [LunarEG](#lunareg)               | Polyphonic ADSR envelope with Self-generation and Hold | Envelope section of "VCO A / VCO B"    |
 
 ## Table of Contents
 
@@ -41,6 +43,8 @@ The modules try to stay as faithful to the hardware as possible. As far as I kno
   - [LunarJoystick](#lunarjoystick)
   - [LunarPads](#lunarpads)
   - [LunarDetector](#lunardetector)
+  - [LunarSH](#lunarsh)
+  - [LunarEG](#lunareg)
 - [Building and testing](#building-and-testing)
 - [AI disclosure](#ai-disclosure)
 
@@ -107,7 +111,7 @@ Right-click any AmbientModules module to open its context menu. One entry is ide
 
 ![Theme submenu](docs/images/Menu_Themes.png)
 
-Some modules add extra entries of their own — those are documented under the module in question ([Lunar50Drone](#lunar50drone-context-menu), [LunarLFO](#lunarlfo-context-menu), [LunarSequencer](#lunarsequencer-context-menu), [LunarMixer](#lunarmixer-context-menu), [LunarPads](#lunarpads-context-menu), [LunarFilter](#lunarfilter-context-menu)). LunarVCO and LunarPapaSrapa add [Oscillator drift](#oscillator-drift) and the two settings actions ([LunarVCO](#lunarvco-context-menu), [LunarPapaSrapa](#lunarpapasrapa-context-menu)). LunarJoystick, LunarDetector, and Blank have no module-specific entries.
+Some modules add extra entries of their own — those are documented under the module in question ([Lunar50Drone](#lunar50drone-context-menu), [LunarLFO](#lunarlfo-context-menu), [LunarSequencer](#lunarsequencer-context-menu), [LunarMixer](#lunarmixer-context-menu), [LunarPads](#lunarpads-context-menu), [LunarFilter](#lunarfilter-context-menu), [LunarSH](#lunarsh-context-menu)). LunarVCO and LunarPapaSrapa add [Oscillator drift](#oscillator-drift) and the two settings actions ([LunarVCO](#lunarvco-context-menu), [LunarPapaSrapa](#lunarpapasrapa-context-menu)). LunarJoystick, LunarDetector, LunarEG, and Blank have no module-specific entries.
 
 ## Shared conventions
 
@@ -116,7 +120,7 @@ A few behaviors repeat across several modules and are only explained here:
 - **V/OCT**
   - Pitch inputs follow the standard 1 volt per octave convention (0V = C4), like any other Rack oscillator.
 - **Polyphony**
-  - Lunar50Drone, LunarVCO, and LunarPapaSrapa are polyphonic.
+  - Lunar50Drone, LunarVCO, and LunarPapaSrapa are polyphonic. So are [LunarSH](#lunarsh) and [LunarEG](#lunareg), whose channel counts are described in their own sections.
   - Every CV input on their main panel is read independently per channel, not just V/OCT and Gate:
     - Lunar50Drone: also Volt CV.
     - LunarVCO: also FM, Shape CV, and Sync.
@@ -341,6 +345,7 @@ An AS3340-style voltage-controlled oscillator — the SOLAR 42F's "VCO A / VCO B
 > **Patch ideas**
 > - Drive V/oct from [LunarSequencer](#lunarsequencer)'s Step CV output for melodic drone runs.
 > - Enable Self-generation with a slow Attack/Release and Hold engaged to use the envelope itself as a free amplitude LFO with nothing patched into Gate.
+> - Need only the envelope? [LunarEG](#lunareg) is this same section as a module of its own.
 > - Two LunarVCOs, A and B: patch B's OSC Out into A's Sync input for a classic hard-sync timbre — detune A against B and sweep A's Tune/FM for the sync "sweep" sound.
 
 <a id="lunarvco-context-menu"></a>
@@ -414,6 +419,7 @@ The SOLAR 42F's "Papa Srapa" noise/drone voice: a low-frequency square-wave modu
   - The current sampled value.
   - Polyphonic, with its own channel count driven by the Sample & hold Signal/Clock inputs.
   - Independent from Pitch CV/Gate/Envelope CV, since S&H is a self-contained section of the panel.
+  - Also available as a module of its own: [LunarSH](#lunarsh).
 - **Envelope**
   - 0–10V copy of the envelope currently shaping VCO Out.
 - **VCO (enveloped)**
@@ -829,6 +835,92 @@ Reimplements the SOLAR 42F's "CONTACT MIC + ENVELOPE FOLLOWER" block: a preamp, 
 > **Patch ideas**
 > - Feed a contact mic, guitar, or any line-level source into In, then use Gate to trigger [Lunar50Drone](#lunar50drone) or [LunarPapaSrapa](#lunarpapasrapa)'s Gate input and Envelope to modulate a filter or VCA elsewhere in the patch.
 
+### LunarSH
+
+![LunarSH panel](docs/images/LunarSH.png)
+
+[LunarPapaSrapa](#lunarpapasrapa)'s sample & hold section on its own, in 3 HP, for when you need stepped random voltages but not the whole voice.
+
+As on the SOLAR 42F, it samples white noise unless you patch something else in, and it needs an external clock to run, or the Hold button to sample by hand.
+
+📥 **Inputs**
+- **Signal**
+  - The source to sample.
+  - Normalled to the internal noise generator (-5V to +5V) when nothing is patched here: its own random sequence per channel and per module instance, different on every patch load.
+- **Clock**
+  - Samples a new value on each rising edge.
+  - A mono clock samples every channel at once; a polyphonic one clocks each channel separately.
+
+🎛️ **Controls**
+- **Hold**
+  - Momentary button: each press samples a new value on every channel, with or without a clock. Lit while pressed.
+
+📤 **Outputs**
+- **Sample & hold**
+  - The current sampled value, held until the next clock edge or press of Hold.
+  - Polyphonic: as many channels as Signal or Clock, whichever carries the most (see also Noise channels below).
+
+💡 **LEDs**
+- One per channel, in three sizes: channels 1 to 3 have the largest LEDs. Hover one to see its channel number.
+- Brightness follows the magnitude of the channel's sampled value. Channels in use never go fully dark; unused ones are off.
+
+<a id="lunarsh-context-menu"></a>
+🖱️ **Context menu**
+
+![LunarSH context menu](docs/images/LunarSH_Menu.png)
+
+- **Noise channels**
+  - *Auto (follows the cables)* (default): one noise value per clock channel.
+  - *1* to *16*: a mono clock samples that many different noise values at once, on a polyphonic output.
+  - Only applies while Signal is unpatched and the clock is mono: otherwise the cables set the channel count.
+
+> [!NOTE]
+> Bypassing the module silences its output.
+
+> [!TIP]
+> **Patch ideas**
+> - Patch [LunarSequencer](#lunarsequencer)'s Clock Out or [LunarLFO](#lunarlfo)'s square wave into Clock for a random stepped CV.
+> - Set Noise channels to 4 and patch the output into a polyphonic [LunarPapaSrapa](#lunarpapasrapa)'s Modulation depth CV: one clock gives each voice its own random depth.
+
+### LunarEG
+
+![LunarEG panel](docs/images/LunarEG.png)
+
+[LunarVCO](#lunarvco)'s envelope section on its own, in 3 HP: a polyphonic ADSR that can also loop as an LFO.
+
+🎛️ **Knobs**
+- **Attack / Decay / Release**
+  - Same exponential taper (1ms to 15s) as every other envelope in this pack.
+- **Sustain**
+  - The level held while the gate stays high.
+  - In Self-generation, it sets the depth of the loop instead, without changing its speed. At 0 nothing comes out.
+- **Self-generation** (lit button)
+  - Loops Attack and Release for as long as the gate is high, instead of going through Decay and Sustain.
+  - Can be switched during a note without a jump in the output.
+- **Hold** (lit button)
+  - Same effect as holding the Gate input high, on every channel.
+  - Together with Self-generation, it makes a free-running LFO with nothing patched in.
+
+📥 **Inputs**
+- **Gate**
+  - Starts the envelope when it goes high, releases it when it goes low.
+  - Polyphonic: each channel gets its own envelope.
+
+📤 **Outputs**
+- **Envelope**
+  - 0 to +10V, as many channels as Gate.
+
+💡 **LED**
+- Brightness follows the highest envelope level across the channels.
+
+> [!NOTE]
+> Bypassing the module silences its output.
+
+> [!TIP]
+> **Patch ideas**
+> - Patch its output into the Envelope CV input of several [Lunar50Drone](#lunar50drone), [LunarVCO](#lunarvco) or [LunarPapaSrapa](#lunarpapasrapa) modules, so one envelope opens them all together. This also gives the drones a full ADSR.
+> - Turn on Self-generation and Hold, then patch the output into [LunarFilter](#lunarfilter)'s CV L for a slow sweep with separate rise and fall times.
+
 ## Building and testing
 
 Build the plugin like any other Rack plugin, with `RACK_DIR` pointing at the Rack SDK:
@@ -837,7 +929,7 @@ Build the plugin like any other Rack plugin, with `RACK_DIR` pointing at the Rac
 make RACK_DIR=/path/to/Rack-SDK
 ```
 
-`make test` builds and runs the DSP unit tests (`test/dsp_tests.cpp`): they cover LunarFilter's Polivoks-style filter (stability, ring-down, self-oscillation pitch and level, recovery from NaN/inf input), the AR and ADSR envelopes, the shared math helpers, LunarPapaSrapa's modulator, and LunarVCO's oscillator (aliasing measured for every waveform, frequency cap, pulse width at 0/100%, sub rounding and locking, robustness under through-zero FM and hard sync), and Lunar50Drone's hardware tone (roll-off at every pitch, no click when switched). They are compiled against `src/dsp` and the Rack SDK headers only, with the same math flags as the plugin build, without running the Rack engine. They use the host `g++` when there is one, otherwise MinGW (a static `.exe`, run through WSL's Windows interop):
+`make test` builds and runs the DSP unit tests (`test/dsp_tests.cpp`): they cover LunarFilter's Polivoks-style filter (stability, ring-down, self-oscillation pitch and level, recovery from NaN/inf input), the AR and ADSR envelopes, the sample & hold, the shared math helpers, LunarPapaSrapa's modulator, and LunarVCO's oscillator (aliasing measured for every waveform, frequency cap, pulse width at 0/100%, sub rounding and locking, robustness under through-zero FM and hard sync), and Lunar50Drone's hardware tone (roll-off at every pitch, no click when switched). They are compiled against `src/dsp` and the Rack SDK headers only, with the same math flags as the plugin build, without running the Rack engine. They use the host `g++` when there is one, otherwise MinGW (a static `.exe`, run through WSL's Windows interop):
 
 ```sh
 make test RACK_DIR=/path/to/Rack-SDK

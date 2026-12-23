@@ -17,4 +17,6 @@ void init(Plugin *p) {
     p->addModel(modelLunarPads);
     p->addModel(modelLunarDetector);
     p->addModel(modelLunarFilter);
+    p->addModel(modelLunarSH);
+    p->addModel(modelLunarEG);
 }

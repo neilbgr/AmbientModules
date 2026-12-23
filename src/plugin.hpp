@@ -16,3 +16,5 @@ extern Model *modelLunarMixer;
 extern Model *modelLunarPads;
 extern Model *modelLunarDetector;
 extern Model *modelLunarFilter;
+extern Model *modelLunarSH;
+extern Model *modelLunarEG;
